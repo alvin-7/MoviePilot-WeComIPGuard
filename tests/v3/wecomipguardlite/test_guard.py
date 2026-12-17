@@ -2,12 +2,12 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from app.plugins.wecomipguard import WeComIPGuard, NotificationChannel
+from app.plugins.wecomipguardlite import WeComIPGuardLite, NotificationChannel
 
 
 @pytest.fixture
 def guard(monkeypatch, tmp_path):
-    plugin = WeComIPGuard()
+    plugin = WeComIPGuardLite()
     plugin._qr_path = str(tmp_path / "QR.png")
     plugin._enabled = True
     plugin._urls = ['https://work.weixin.qq.com/wework_admin/frame#/apps/test']

@@ -1,7 +1,7 @@
 [project]
-name = "moviepilot-plugin-wecomipguard"
+name = "moviepilot-plugin-wecomipguardlite"
 dynamic = ["version"]
-description = "企业微信可信IP助手：自动把动态公网 IPv4 同步到企业微信应用的可信IP白名单"
+description = "企业微信可信IP助手 Lite：自动把动态公网 IPv4 同步到企业微信应用的可信IP白名单"
 requires-python = ">=3.14"
 dependencies = []
 

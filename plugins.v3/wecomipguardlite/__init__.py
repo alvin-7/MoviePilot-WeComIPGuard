@@ -41,19 +41,19 @@ except Exception as err:  # pragma: no cover - 取决于运行时镜像
     _cloak_import_error = err
 
 
-class WeComIPGuard(_PluginBase):
+class WeComIPGuardLite(_PluginBase):
     # ---- 插件元数据 ----
-    plugin_name = "企业微信可信IP助手"
+    plugin_name = "企业微信可信IP助手 Lite"
     plugin_desc = (
         "自动检测动态公网 IP 并同步到企业微信（WeCom / 企微）应用的可信IP白名单，"
         "解决企业微信应用「not allow to access from your ip」报错。"
         "支持 IPv4 严格校验、CookieCloud、扫码登录、手机验证码、Cookie 保活与待同步自动补写。"
     )
-    plugin_icon = "wecomipguard.png"
-    plugin_version = "1.3.2"
+    plugin_icon = "https://raw.githubusercontent.com/alvin-7/MoviePilot-WeComIPGuard/main/icons/wecomipguard.png"
+    plugin_version = "1.3.3"
     plugin_author = "workroom2008"
     author_url = "https://github.com/workroom2008"
-    plugin_config_prefix = "wecomipguard_"
+    plugin_config_prefix = "wecomipguardlite_"
     plugin_order = 20
     auth_level = 1
 
@@ -286,7 +286,7 @@ class WeComIPGuard(_PluginBase):
         """从文本中提取第一个合法 IPv4；不做正则就直接相信结果。"""
         if not text:
             return None
-        for match in WeComIPGuard._ipv4_pattern.finditer(text):
+        for match in WeComIPGuardLite._ipv4_pattern.finditer(text):
             candidate = match.group(1)
             try:
                 addr = ipaddress.IPv4Address(candidate)
@@ -1069,7 +1069,7 @@ class WeComIPGuard(_PluginBase):
                 return []
             return [
                 {
-                    "id": "WeComIPGuard",
+                    "id": "WeComIPGuardLite",
                     "name": "企业微信可信IP自动同步",
                     "trigger": trigger,
                     "func": self.check_ip,
@@ -1510,7 +1510,7 @@ class WeComIPGuard(_PluginBase):
                                             {
                                                 "component": "div",
                                                 "props": {"class": "text-subtitle-1 font-weight-bold"},
-                                                "text": "企业微信可信IP助手",
+                                                "text": "企业微信可信IP助手 Lite",
                                             },
                                             {
                                                 "component": "div",
