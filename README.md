@@ -2,7 +2,7 @@
 
 此仓库维护 [workroom2008 的 WeComIPGuard](https://github.com/jxxghp/MoviePilot-Plugins/tree/main/plugins.v3/wecomipguard) 的独立修订版。基于 1.3.0，使用独立插件 ID WeComIPGuardLite。
 
-在 MoviePilot V3 的插件市场添加以下仓库，选择企业微信可信IP助手 Lite 1.4.4。首次使用请单独配置应用地址，并停用旧版以避免重复执行 /wecomipguard。
+在 MoviePilot V3 的插件市场添加以下仓库，选择企业微信可信IP助手 Lite 1.4.5。首次使用请单独配置应用地址，并停用旧版以避免重复执行 /wecomipguard。
 
 ```text
 https://github.com/alvin-7/MoviePilot-WeComIPGuard

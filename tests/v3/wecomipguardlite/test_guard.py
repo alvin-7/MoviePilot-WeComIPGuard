@@ -345,3 +345,39 @@ def test_login_lands_on_dashboard_then_opens_configured_app_once(guard):
     page.locator.return_value.first.is_visible.side_effect = [False, False, True]
     assert guard._wait_for_login(page)
     page.goto.assert_called_once_with(guard._urls[0], wait_until='domcontentloaded', timeout=15000)
+
+
+def test_obscura_anchor_compatibility(guard):
+    """复现 Obscura 把 href 放在 Element 父级的情况。"""
+    import shutil
+    import subprocess
+
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('需要 Node.js 执行 DOM 属性兼容性测试')
+    script = """
+        const assert = require('node:assert/strict');
+        class Element {
+            get href() { return this.value; }
+            set href(value) { this.value = value; }
+        }
+        class HTMLAnchorElement extends Element {}
+        const window = {HTMLAnchorElement};
+        const location = {origin: 'https://example.org'};
+        const proto = HTMLAnchorElement.prototype;
+        const descriptor = () => Object.getOwnPropertyDescriptor(proto, 'href');
+        const install = () => { %s };
+        install();
+        assert.equal(descriptor(), undefined);
+        location.origin = 'https://work.weixin.qq.com';
+        install();
+        const original = descriptor();
+        const setter = function(value) { original.set.call(this, value); };
+        Object.defineProperty(proto, 'href', {set: setter});
+        install();
+        assert.equal(descriptor().set, setter);
+        const link = new HTMLAnchorElement();
+        link.href = 'https://example.org/test';
+        assert.equal(link.href, 'https://example.org/test');
+    """ % guard._anchor_compat
+    subprocess.run([node, '-e', script], check=True, timeout=10)

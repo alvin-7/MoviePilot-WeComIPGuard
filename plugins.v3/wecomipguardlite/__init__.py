@@ -54,7 +54,7 @@ class WeComIPGuardLite(_PluginBase):
         "支持 IPv4 严格校验、CookieCloud、扫码登录、手机验证码、Cookie 保活与待同步自动补写。"
     )
     plugin_icon = "https://raw.githubusercontent.com/alvin-7/MoviePilot-WeComIPGuard/main/icons/wecomipguard.png"
-    plugin_version = "1.4.4"
+    plugin_version = "1.4.5"
     plugin_author = "workroom2008"
     author_url = "https://github.com/workroom2008"
     plugin_config_prefix = "wecomipguardlite_"
@@ -734,6 +734,22 @@ class WeComIPGuardLite(_PluginBase):
     def _cdp_token(self) -> str:
         return self._obscura_token or os.environ.get("OBSCURA_CDP_TOKEN", "").strip()
 
+    # 企微脚本直接读取 HTMLAnchorElement 自有的 href 描述符。Obscura 0.2.9
+    # 把它放在 Element 上，仅在企微文档缺少该描述符时沿用原生读写方法。
+    _anchor_compat = """
+    (() => {
+        if (location.origin !== 'https://work.weixin.qq.com') return;
+        const anchor = window.HTMLAnchorElement?.prototype;
+        if (!anchor || Object.getOwnPropertyDescriptor(anchor, 'href')) return;
+        const href = Object.getOwnPropertyDescriptor(Element.prototype, 'href');
+        if (typeof href?.get === 'function' && typeof href.set === 'function') {
+            Object.defineProperty(anchor, 'href', {
+                get: href.get, set: href.set, enumerable: href.enumerable, configurable: true
+            });
+        }
+    })();
+    """
+
     def _browser_context(self, stack):
         """仅连接配置的 Obscura 服务。每次操作独占一个上下文。"""
         if not self._obscura_url:
@@ -754,6 +770,7 @@ class WeComIPGuardLite(_PluginBase):
         except Exception as err:
             raise ConnectionError("Obscura 连接或上下文创建失败，请检查服务、地址和令牌") from err
         stack.callback(context.close)
+        context.add_init_script(script=self._anchor_compat)
         return context
 
     def _run_browser_op(self, operation):
