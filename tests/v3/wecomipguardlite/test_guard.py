@@ -1,4 +1,5 @@
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -15,7 +16,14 @@ def guard(monkeypatch, tmp_path):
     plugin._use_cookiecloud = False
     monkeypatch.setattr(plugin, 'update_config', MagicMock())
     monkeypatch.setattr(plugin, 'post_message', MagicMock())
-    monkeypatch.setattr(plugin, '_launch_browser', MagicMock())
+    plugin._obscura_url = 'ws://obscura:9222'
+    playwright = ModuleType('playwright.sync_api')
+    playwright.sync_playwright = MagicMock()
+    monkeypatch.setitem(sys.modules, 'playwright.sync_api', playwright)
+    client = playwright.sync_playwright.return_value.__enter__.return_value.chromium
+    client.launch.side_effect = AssertionError('unexpected local browser launch')
+    plugin.connector = client.connect_over_cdp
+    monkeypatch.delenv('OBSCURA_CDP_TOKEN', raising=False)
     monkeypatch.setattr(plugin, 'fetch_public_ip', lambda: '8.8.8.8')
     return plugin
 
@@ -26,7 +34,7 @@ def test_expired_with_ip_pending(guard):
         guard.keepalive_cookie()
         guard.check_ip()
     assert guard._pending_sync
-    guard._launch_browser.assert_not_called()
+    guard.connector.assert_not_called()
 
 
 def test_network_loss_keeps_last_state(guard):
@@ -35,7 +43,7 @@ def test_network_loss_keeps_last_state(guard):
     guard.probe_cookie_http = lambda: None
     guard.keepalive_cookie()
     assert guard._cookie_valid and guard._pending_sync
-    guard._launch_browser.assert_not_called()
+    guard.connector.assert_not_called()
 
 
 def test_failed_auto_login_does_not_loop(guard):
@@ -43,26 +51,26 @@ def test_failed_auto_login_does_not_loop(guard):
     guard._scheduler = MagicMock()
     guard._wait_for_login = lambda page: False
     guard._save_qr_image = MagicMock()
-    guard._launch_browser.side_effect = RuntimeError('offline')
+    guard.connector.side_effect = RuntimeError('offline')
     guard.keepalive_cookie()
     guard.login()
     for _ in range(18):
         guard.keepalive_cookie()
     guard._scheduler.add_job.assert_called_once()
-    guard._launch_browser.assert_called_once()
+    guard.connector.assert_called_once()
 
 
 def test_single_write_and_close_on_error(guard):
     guard._pending_sync = True
     guard.probe_cookie_http = lambda: True
-    browser = guard._launch_browser.return_value
+    browser = guard.connector.return_value
     context = browser.new_context.return_value
     context.new_page.side_effect = RuntimeError('offline')
     for _ in range(3):
         guard.keepalive_cookie()
         guard.check_ip()
     assert guard._pending_sync
-    guard._launch_browser.assert_called_once()
+    guard.connector.assert_called_once()
     context.close.assert_called_once()
     browser.close.assert_called_once()
 
@@ -71,14 +79,14 @@ def test_recovery_writes_once(guard, monkeypatch):
     guard._pending_sync = True
     guard.probe_cookie_http = lambda: True
     monkeypatch.setattr('time.sleep', lambda seconds: None)
-    page = guard._launch_browser.return_value.new_context.return_value.new_page.return_value
+    page = guard.connector.return_value.new_context.return_value.new_page.return_value
     page.locator.return_value.count.return_value = 0
     guard._overwrite = False
     page.locator.return_value.input_value.side_effect = ['1.1.1.1', '1.1.1.1;8.8.8.8']
     guard.keepalive_cookie()
     guard.keepalive_cookie()
     assert not guard._pending_sync
-    guard._launch_browser.assert_called_once()
+    guard.connector.assert_called_once()
 
 
 def test_feishu_action_and_login(guard):
@@ -95,7 +103,7 @@ def test_feishu_action_and_login(guard):
     route = job['kwargs']['route']
     assert route['original_chat_id'] == 'conversation'
     assert route['userid'] == 'caller' and route['source'] == 'MP'
-    guard._launch_browser.side_effect = RuntimeError('offline')
+    guard.connector.side_effect = RuntimeError('offline')
     job['func'](**job['kwargs'])
     assert guard.post_message.call_args.kwargs['channel'] == NotificationChannel.Feishu
     assert guard._login_route is None
@@ -109,7 +117,7 @@ def test_concurrent_keepalive(guard):
         guard.keepalive_cookie()
         guard.check_ip()
     guard.probe_cookie_http.assert_not_called()
-    guard._launch_browser.assert_not_called()
+    guard.connector.assert_not_called()
 
 
 def test_feishu_expiration_notice(guard):
@@ -121,33 +129,42 @@ def test_feishu_expiration_notice(guard):
     assert not sent.get('userid')
 
 
-def test_obscura_close_on_failure(guard, monkeypatch):
-    import sys
-    from types import ModuleType
+def test_unconfigured_upgrade_retains_pending_ip(guard):
+    guard._obscura_url = ''
+    guard._pending_sync = True
+    guard._scheduler = MagicMock()
+    guard._schedule_login = True
+    guard.keepalive_cookie()
+    guard.on_plugin_action(SimpleNamespace(event_data=dict(
+        channel='飞书', source='MP', user='caller', action='wecomlogin'
+    )))
+    assert 'Obscura' in guard.post_message.call_args.kwargs['title']
+    guard._scheduler.add_job.assert_not_called()
+    guard.probe_cookie_http = lambda: True
+    guard.check_ip()
+    assert guard._pending_sync and 'Obscura' in guard._sync_result
+    guard.connector.assert_not_called()
 
-    playwright = ModuleType('playwright.sync_api')
-    playwright.sync_playwright = MagicMock()
-    monkeypatch.setitem(sys.modules, 'playwright.sync_api', playwright)
-    connector = playwright.sync_playwright.return_value.__enter__.return_value.chromium.connect_over_cdp
-    browser = connector.return_value
-    context = browser.new_context.return_value
-    context.new_page.side_effect = RuntimeError('network error')
-    guard._obscura_url = 'ws://obscura:9222'
+
+def test_cdp_failure_preserves_pending_and_limits_retries(guard, monkeypatch):
+    monkeypatch.setenv('OBSCURA_CDP_TOKEN', 'test-only')
+    guard.connector.side_effect = RuntimeError('disconnected')
     guard._pending_sync = True
     guard.probe_cookie_http = lambda: True
     guard.check_ip()
-    connector.assert_called_once_with(guard._obscura_url, timeout=15000)
-    context.close.assert_called_once()
-    browser.close.assert_called_once()
-    guard._launch_browser.assert_not_called()
-    assert guard._pending_sync
+    guard.keepalive_cookie()
+    guard.connector.assert_called_once_with(
+        guard._obscura_url, headers={'Authorization': 'Bearer test-only'}, timeout=15000
+    )
+    assert guard._pending_sync and 'Obscura' in guard._sync_result
+    assert 'test-only' not in guard._sync_result
 
 
 def test_qr_timeout_returns_to_feishu(guard):
     guard._scheduler = MagicMock()
     guard._save_qr_image = MagicMock()
     guard._wait_for_login = lambda page: False
-    browser = guard._launch_browser.return_value
+    browser = guard.connector.return_value
     page = browser.new_context.return_value.new_page.return_value
     page.url = 'https://example.invalid/'
     page.frame_locator.return_value.locator.return_value.get_attribute.return_value = '/test.png'
@@ -177,7 +194,7 @@ def test_http_login_page_never_launches_browser(guard, monkeypatch):
         guard.keepalive_cookie()
     assert not guard._cookie_valid and guard._pending_sync
     assert session.return_value.__exit__.call_count == 18
-    guard._launch_browser.assert_not_called()
+    guard.connector.assert_not_called()
 
 
 def test_login_command_dispatches_once(guard):

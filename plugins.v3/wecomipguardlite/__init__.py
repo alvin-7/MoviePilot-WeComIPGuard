@@ -8,7 +8,7 @@
 4. 可观测：内存中保存最近一次 IP 检测/同步结果，插件页面直接展示，便于排查。
 5. 可配置：cookie 保活间隔、IP 检测间隔、IP 源、超时时间均可配置。
 
-依赖的浏览器内核 cloakbrowser 由 MoviePilot V3 运行时镜像提供。
+扫码与写入通过 CDP 连接独立的 Obscura 服务。
 """
 
 import os
@@ -33,13 +33,6 @@ from app.sdk.plugin import _PluginBase
 from app.sdk.config import settings
 from app.adapters.external.cookiecloud import CookieCloudHelper
 
-try:
-    from cloakbrowser import launch as cloak_launch
-    _cloak_import_error = None
-except Exception as err:  # pragma: no cover - 取决于运行时镜像
-    cloak_launch = None
-    _cloak_import_error = err
-
 
 class WeComIPGuardLite(_PluginBase):
     # ---- 插件元数据 ----
@@ -50,7 +43,7 @@ class WeComIPGuardLite(_PluginBase):
         "支持 IPv4 严格校验、CookieCloud、扫码登录、手机验证码、Cookie 保活与待同步自动补写。"
     )
     plugin_icon = "https://raw.githubusercontent.com/alvin-7/MoviePilot-WeComIPGuard/main/icons/wecomipguard.png"
-    plugin_version = "1.3.3"
+    plugin_version = "1.4.0"
     plugin_author = "workroom2008"
     author_url = "https://github.com/workroom2008"
     plugin_config_prefix = "wecomipguardlite_"
@@ -68,6 +61,7 @@ class WeComIPGuardLite(_PluginBase):
         "https://ipinfo.io/ip",
     ]
     # 企微管理页登录态特征：未登录时页面会包含该选择器对应节点
+    _need_obscura = "请先在插件设置中配置 Obscura CDP 地址"
     _login_marker = "login_stage_title_text"
     _qr_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "QR.png")
 
@@ -167,7 +161,7 @@ class WeComIPGuardLite(_PluginBase):
                 name="初始化探活Cookie",
             )
 
-        if not self._schedule_login or self._feishu_source:
+        if not self._schedule_login or self._feishu_source or not self._obscura_url:
             self._scheduler.add_job(
                 func=self.send_cookie_status,
                 trigger=CronTrigger.from_crontab(self._status_cron),
@@ -544,8 +538,11 @@ class WeComIPGuardLite(_PluginBase):
         if not verdict:
             self._retry_at = 0.0
             if self._pending_sync:
-                self._sync_result = "等待重新登录后补写"
+                self._sync_result = "等待重新登录后补写" if self._obscura_url else self._need_obscura
             self._handle_cookie_invalid()
+            return
+        if self._pending_sync and not self._obscura_url:
+            self._sync_result = self._need_obscura
             return
         if self._pending_sync and self._current_ip and time.monotonic() >= self._retry_at:
             self._retry_at = time.monotonic() + 1800
@@ -579,7 +576,7 @@ class WeComIPGuardLite(_PluginBase):
 
     def _handle_cookie_invalid(self):
         """同一次失效只自动请求一次扫码，避免无人扫码时反复拉起。"""
-        if self._schedule_login and not self._auto_attempted and not self._feishu_source:
+        if self._obscura_url and self._schedule_login and not self._auto_attempted and not self._feishu_source:
             self._auto_attempted = self.create_login_job()
 
     # ------------------------------------------------------------------ IP 同步
@@ -719,25 +716,25 @@ class WeComIPGuardLite(_PluginBase):
 
     # ------------------------------------------------------------------ 浏览器
     def _browser_context(self, stack):
-        """每次创建独立上下文，先关页面和上下文，再释放内核或 CDP 连接。"""
-        if self._obscura_url:
-            from playwright.sync_api import sync_playwright
+        """仅连接配置的 Obscura 服务。每次操作独占一个上下文。"""
+        if not self._obscura_url:
+            raise RuntimeError(self._need_obscura)
+        from playwright.sync_api import sync_playwright
 
-            playwright = stack.enter_context(sync_playwright())
+        playwright = stack.enter_context(sync_playwright())
+        token = os.environ.get("OBSCURA_CDP_TOKEN", "").strip()
+        headers = {"Authorization": f"Bearer {token}"} if token else None
+        try:
+            # Playwright 的 CDP 客户端入口名为 chromium，此处只连接外部服务。
             browser = playwright.chromium.connect_over_cdp(
-                self._obscura_url, timeout=min(self._browser_timeout, 15) * 1000
+                self._obscura_url, headers=headers, timeout=min(self._browser_timeout, 15) * 1000
             )
-        else:
-            browser = self._launch_browser()
-        stack.callback(browser.close)
-        context = browser.new_context()
+            stack.callback(browser.close)
+            context = browser.new_context()
+        except Exception as err:
+            raise ConnectionError("Obscura 连接或上下文创建失败，请检查服务、地址和令牌") from err
         stack.callback(context.close)
         return context
-
-    def _launch_browser(self):
-        if cloak_launch is None:
-            raise RuntimeError(f"cloakbrowser 不可用：{_cloak_import_error}")
-        return cloak_launch(headless=True)
 
     def _run_browser_op(self, operation):
         """
@@ -833,6 +830,9 @@ class WeComIPGuardLite(_PluginBase):
                 if self._pending_sync and self._current_ip:
                     logger.info("登录成功后补同步待写入IP")
                     self._sync_with_page(page, notify=False)
+            except ConnectionError as err:
+                logger.error(str(err))
+                self.login_fail(str(err))
             except Exception as err:
                 logger.error(f"登录失败：{err}")
                 self.login_fail()
@@ -930,7 +930,7 @@ class WeComIPGuardLite(_PluginBase):
             logger.warning(f"未安排登录任务：{err}")
             return False
 
-    def login_fail(self):
+    def login_fail(self, reason: str = ""):
         self._set_cookie_valid(False)
         self._auto_attempted = True
         if self._notify:
@@ -938,7 +938,7 @@ class WeComIPGuardLite(_PluginBase):
                 **self._login_route,
                 mtype=MessageType.Plugin,
                 title="登录失败",
-                text="如需再次登录，请回复 /wecomlogin",
+                text=reason or "如需再次登录，请回复 /wecomlogin",
             )
 
     # ------------------------------------------------------------------ 调度任务
@@ -970,7 +970,7 @@ class WeComIPGuardLite(_PluginBase):
             **route,
             mtype=MessageType.Plugin,
             title="企业微信Cookie失效",
-            text="回复下述指令唤起一次登录\n/wecomlogin",
+            text="回复 /wecomlogin 发起扫码登录" if self._obscura_url else self._need_obscura,
         )
 
     # ------------------------------------------------------------------ 消息与 API
@@ -1005,6 +1005,8 @@ class WeComIPGuardLite(_PluginBase):
             title = "缓存有效，无需登录"
         elif not self._urls:
             title = "请先配置企业微信应用管理网址"
+        elif not self._obscura_url:
+            title = self._need_obscura
         elif self.create_login_job(route):
             title = "已安排企业微信登录，请稍候"
         else:
@@ -1188,6 +1190,8 @@ class WeComIPGuardLite(_PluginBase):
         # ---- 主状态判定 ----
         if not self._enabled:
             ring_color, ring_text, headline, sub = "#9E9E9E", "—", "插件未启用", "启用后开始守护可信IP"
+        elif not self._obscura_url:
+            ring_color, ring_text, headline, sub = "#FB8C00", "!", "等待配置 Obscura", self._need_obscura
         elif not self._cookie_valid:
             ring_color, ring_text, headline, sub = "#E53935", "!", "登录态失效", "回复 /wecomlogin 重新扫码"
         elif self._pending_sync:
@@ -1594,7 +1598,7 @@ class WeComIPGuardLite(_PluginBase):
                                                     self._text_col("status_cron", "失效通知周期", "0 * * * *", 4),
                                                     self._text_col("http_timeout", "HTTP 超时（秒）", "15", 4),
                                                     self._text_col("browser_timeout", "浏览器超时（秒）", "180", 4),
-                                                    self._text_col("obscura_url", "Obscura CDP 地址（实验性，留空使用内置浏览器）", "ws://obscura:9222", 12),
+                                                    self._text_col("obscura_url", "Obscura CDP 地址（扫码和写入必填）", "ws://127.0.0.1:9222", 12),
                                                 ],
                                             },
                                         ],
@@ -1716,7 +1720,7 @@ class WeComIPGuardLite(_PluginBase):
                         "props": {
                             "type": "info",
                             "variant": "tonal",
-                            "text": "仅用 HTTP 探活。登录或补写 IP 时按需打开浏览器，每次失效最多自动发起一次扫码。",
+                            "text": "HTTP 保活。扫码和写入 IP 时连接 Obscura，地址留空时保留待同步任务。",
                         },
                     },
                 ],
