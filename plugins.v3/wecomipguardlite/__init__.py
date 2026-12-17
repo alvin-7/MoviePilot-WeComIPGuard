@@ -43,7 +43,7 @@ class WeComIPGuardLite(_PluginBase):
         "支持 IPv4 严格校验、CookieCloud、扫码登录、手机验证码、Cookie 保活与待同步自动补写。"
     )
     plugin_icon = "https://raw.githubusercontent.com/alvin-7/MoviePilot-WeComIPGuard/main/icons/wecomipguard.png"
-    plugin_version = "1.4.1"
+    plugin_version = "1.4.2"
     plugin_author = "workroom2008"
     author_url = "https://github.com/workroom2008"
     plugin_config_prefix = "wecomipguardlite_"
@@ -89,6 +89,7 @@ class WeComIPGuardLite(_PluginBase):
         self._ip_urls_text = ""
         self._http_timeout = 15
         self._browser_timeout = 180
+        self._obscura_test_result = None
         self._obscura_url = ""
         self._obscura_token = ""
         self._feishu_source = ""
@@ -199,6 +200,7 @@ class WeComIPGuardLite(_PluginBase):
         self._ip_urls_text = ""
         self._http_timeout = 15
         self._browser_timeout = 180
+        self._obscura_test_result = None
         self._obscura_url = ""
         self._obscura_token = ""
         self._feishu_source = ""
@@ -718,6 +720,9 @@ class WeComIPGuardLite(_PluginBase):
             return None
 
     # ------------------------------------------------------------------ 浏览器
+    def _cdp_token(self) -> str:
+        return self._obscura_token or os.environ.get("OBSCURA_CDP_TOKEN", "").strip()
+
     def _browser_context(self, stack):
         """仅连接配置的 Obscura 服务。每次操作独占一个上下文。"""
         if not self._obscura_url:
@@ -726,7 +731,7 @@ class WeComIPGuardLite(_PluginBase):
 
         playwright = stack.enter_context(sync_playwright())
         # 仅在连接时回退到环境变量，避免将宿主密钥写入插件配置。
-        token = self._obscura_token or os.environ.get("OBSCURA_CDP_TOKEN", "").strip()
+        token = self._cdp_token()
         headers = {"Authorization": f"Bearer {token}"} if token else None
         try:
             # Playwright 的 CDP 客户端入口名为 chromium，此处只连接外部服务。
@@ -1095,6 +1100,14 @@ class WeComIPGuardLite(_PluginBase):
                 "description": "返回 cookie 状态、当前 IP、最近一次同步结果",
             },
             {
+                "path": "/test-obscura",
+                "endpoint": self.api_test_obscura,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "测试 Obscura 连接",
+                "description": "使用已保存的配置创建并关闭独立空白页",
+            },
+            {
                 "path": "/check",
                 "endpoint": self.api_check,
                 "methods": ["POST"],
@@ -1121,6 +1134,58 @@ class WeComIPGuardLite(_PluginBase):
                 "probe_mode": self._last_probe_mode,
             },
         }
+
+    def api_test_obscura(self) -> dict:
+        """详情页在请求完成后重新加载，测试结果仅保存在当前实例。"""
+        acquired = self._work_lock.acquire(blocking=False)
+        try:
+            if not acquired:
+                success, message = False, "插件正在执行任务，请稍后重试"
+            elif not self._obscura_url:
+                success, message = False, self._need_obscura
+            else:
+                success, message = self._run_browser_op(self._test_obscura) or (False, "连接测试超时，请稍后重试")
+            result = {"success": success, "message": message, "time": self._now()}
+            self._obscura_test_result = result
+            return {"code": 0, "data": result}
+        finally:
+            if acquired:
+                self._work_lock.release()
+
+    def _test_obscura(self):
+        """只访问新建的空白页，退出上下文后才报告成功。"""
+        start = time.monotonic()
+        stage = "连接"
+        try:
+            with ExitStack() as stack:
+                context = self._browser_context(stack)
+                stage = "创建并检查空白页"
+                page = context.new_page()
+                if page.evaluate("document.readyState") not in ("interactive", "complete"):
+                    return False, "空白页未就绪"
+                stage = "释放测试资源"
+                page.close()
+                if not page.is_closed():
+                    return False, "测试页面未关闭"
+        except Exception as err:
+            # 底层异常可能带有连接地址和认证信息，只展示预设提示。
+            detail = str(err.__cause__ or err).lower()
+            if stage != "连接":
+                return False, f"{stage}失败，请检查 Obscura 服务"
+            if "401" in detail or "unauthorized" in detail:
+                return False, "认证失败（401），请核对 Obscura Token"
+            if "403" in detail or "forbidden" in detail:
+                return False, "连接被拒绝（403），请核对令牌、主机名和端口"
+            if "enotfound" in detail or "eai_again" in detail:
+                return False, "无法解析 Obscura 主机名，请检查地址或使用局域网 IP"
+            if "econnrefused" in detail:
+                return False, "连接被拒绝，请检查 Obscura 服务和端口"
+            if "timeout" in detail or "timed out" in detail:
+                return False, "连接超时，请检查网络和端口"
+            return False, "连接或创建上下文失败，请检查 Obscura 地址和服务"
+        elapsed = round((time.monotonic() - start) * 1000)
+        mode = "已携带 Token" if self._cdp_token() else "无 Token"
+        return True, f"连接成功（{mode}），测试页已创建并释放，用时 {elapsed} ms"
 
     def api_check(self) -> dict:
         if not self._enabled:
@@ -1361,6 +1426,23 @@ class WeComIPGuardLite(_PluginBase):
         blocks: List[dict] = [
             {"component": "div", "props": {"style": "padding: 4px 0;"}, "content": [header, metrics]}
         ]
+
+        blocks.append({
+            "component": "VBtn",
+            "props": {"color": "primary", "variant": "tonal", "class": "mt-3"},
+            "text": "测试 Obscura 连接",
+            "events": {"click": {"api": f"plugin/{self.__class__.__name__}/test-obscura", "method": "POST"}},
+        })
+        result = self._obscura_test_result
+        if result:
+            blocks.append({
+                "component": "VAlert",
+                "props": {
+                    "type": "success" if result["success"] else "warning",
+                    "variant": "tonal", "density": "compact", "class": "mt-2",
+                },
+                "text": f"{result['time']} · {result['message']}",
+            })
 
         # ---- 异常提示（仅异常时出现）----
         if self._ip_error:

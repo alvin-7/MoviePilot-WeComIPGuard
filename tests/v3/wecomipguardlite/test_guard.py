@@ -234,3 +234,53 @@ def test_cdp_optional_auth_after_reload(guard, monkeypatch, configured, environm
     saved = guard.update_config.call_args.args[0]
     assert saved['obscura_token'] == (configured or '').strip()
     assert 'obscura_token' not in guard.api_status()
+
+
+def test_detail_button_checks_saved_connection_only(guard):
+    guard._pending_sync = True
+    button = next(item for item in guard.get_page() if item.get('text') == '测试 Obscura 连接')
+    click = button['events']['click']
+    route = next(r for r in guard.get_api() if 'plugin/WeComIPGuardLite' + r['path'] == click['api'])
+    assert click['method'] in route['methods'] and route['auth'] == 'bear'
+    browser = guard.connector.return_value
+    context = browser.new_context.return_value
+    page = context.new_page.return_value
+    page.evaluate.return_value = 'complete'
+    page.is_closed.return_value = True
+    assert route['endpoint']()['data']['success']
+    assert '连接成功' in str(guard.get_page())
+    page.goto.assert_not_called()
+    context.add_cookies.assert_not_called()
+    page.close.assert_called_once()
+    context.close.assert_called_once()
+    browser.close.assert_called_once()
+    guard.update_config.assert_not_called()
+    guard.post_message.assert_not_called()
+    assert guard._pending_sync
+
+
+def test_connection_test_handles_missing_address_and_busy_plugin(guard):
+    with guard._work_lock:
+        assert not guard.api_test_obscura()['data']['success']
+    guard._obscura_url = ''
+    assert not guard.api_test_obscura()['data']['success']
+    guard.connector.assert_not_called()
+
+
+def test_connection_test_redacts_rejections(guard):
+    guard.connector.side_effect = RuntimeError('403 Forbidden secret-test-value')
+    result = guard.api_test_obscura()['data']
+    assert not result['success'] and '403' in result['message']
+    assert 'secret-test-value' not in str(guard.get_page())
+    guard._reset_config()
+    assert '403' not in str(guard._obscura_test_result)
+
+
+def test_cleanup_failure_is_not_reported_as_success(guard):
+    browser = guard.connector.return_value
+    context = browser.new_context.return_value
+    context.new_page.return_value.evaluate.return_value = 'complete'
+    context.close.side_effect = RuntimeError('cleanup failed')
+    result = guard.api_test_obscura()['data']
+    assert not result['success'] and '释放' in result['message']
+    browser.close.assert_called_once()
