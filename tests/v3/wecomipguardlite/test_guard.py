@@ -206,3 +206,31 @@ def test_login_command_dispatches_once(guard):
     guard.receive_message(SimpleNamespace(event_data={'text': '/wecomlogin'}))
     guard._scheduler.add_job.assert_called_once()
     assert guard._scheduler.add_job.call_args.kwargs['kwargs']['route']['userid'] == 'caller'
+
+
+@pytest.mark.parametrize(
+    'configured, environment, expected',
+    [
+        (' plugin-test ', 'env-test', 'plugin-test'),
+        (None, 'env-test', 'env-test'),
+        ('', None, None),
+        ('   ', '  ', None),
+    ],
+)
+def test_cdp_optional_auth_after_reload(guard, monkeypatch, configured, environment, expected):
+    if environment is not None:
+        monkeypatch.setenv('OBSCURA_CDP_TOKEN', environment)
+    config = dict(enabled=True, obscura_url=guard._obscura_url, last_ip=guard._current_ip,
+                  pending_sync=True, wechat_url=guard._urls[0])
+    if configured is not None:
+        config['obscura_token'] = configured
+    guard._load_config(config)
+    guard.probe_cookie_http = lambda: True
+    guard.connector.side_effect = RuntimeError('test connection closed')
+    guard.check_ip()
+    guard.connector.assert_called_once()
+    headers = guard.connector.call_args.kwargs.get('headers')
+    assert headers == ({'Authorization': 'Bearer ' + expected} if expected else None)
+    saved = guard.update_config.call_args.args[0]
+    assert saved['obscura_token'] == (configured or '').strip()
+    assert 'obscura_token' not in guard.api_status()

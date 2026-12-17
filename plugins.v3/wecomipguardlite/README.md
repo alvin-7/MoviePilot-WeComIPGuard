@@ -27,6 +27,7 @@
 | Cookie 失效后自动登录 | 每次失效最多主动请求一次扫码，填写飞书提醒渠道后改为提醒用户手动发起 |
 | 失效提醒的飞书渠道名（留空使用企业微信） | 填写 MoviePilot 渠道实例名，例如 MP |
 | Obscura CDP 地址（扫码和写入必填） | 同一网络命名空间示例 ws://127.0.0.1:9222 |
+| Obscura Token（可选） | 仅填令牌值。留空时读取 OBSCURA_CDP_TOKEN，两者为空时省略认证头 |
 | IP 检测周期 | 默认 `*/11 * * * *` |
 | Cookie 保活周期 | 默认 `*/5 * * * *` |
 | 失效通知周期 | 关闭自动登录时生效，默认 `0 * * * *` |
@@ -42,13 +43,17 @@
 - `https://v4.ipip.net`
 - `https://ipinfo.io/ip`
 
-## 在 MoviePilot V3 加载本地修订版 1.4.0
+## 在 MoviePilot V3 加载本地修订版 1.4.1
 
-解压至 MoviePilot 容器可读的独立目录，例如 /config/local-wecom。确认该目录直接包含 package.v3.json 和 plugins.v3。将这个路径追加到 PLUGIN_LOCAL_REPO_PATHS，多个路径以英文逗号分隔。重新加载配置后，从本地仓库选择企业微信可信IP助手 Lite，确认版本为 1.4.0 再启用。回退时可重新选择官方仓库的 1.3.0。
+解压至 MoviePilot 容器可读的独立目录，例如 /config/local-wecom。确认该目录直接包含 package.v3.json 和 plugins.v3。将这个路径追加到 PLUGIN_LOCAL_REPO_PATHS，多个路径以英文逗号分隔。重新加载配置后，从本地仓库选择企业微信可信IP助手 Lite，确认版本为 1.4.1 再启用。回退时可重新选择官方仓库的 1.3.0。
 
 开启发送通知，在已启用机器人交互的飞书渠道私聊发送 /wecomipguard 查看结果。登录过期后发送 /wecomlogin，扫码消息定向私发给发起人。填写飞书渠道名后，定时失效提醒走该渠道，扫码由用户发起。未填写时定时提醒仍使用企微。发生写入错误会保留待同步状态，同一 IP 自动重试间隔为 30 分钟，手动命令可立即重试。
 
 ## 配置 Obscura
+
+已有独立 Obscura 服务时，直接在插件设置中填写 MoviePilot 可访问的 WebSocket 地址，例如 ws://host.docker.internal:9222/devtools/browser。若容器无法解析该主机名，可使用服务监听的宿主机局域网 IP 和对应端口。
+
+需要认证时，在「Obscura Token（可选）」中只填令牌值，插件会添加 Bearer 前缀。留空时沿用 MoviePilot 已有的 OBSCURA_CDP_TOKEN 环境变量。两者都为空时直接连接免认证服务。密码框仅遮挡显示，填写的值会随插件配置保存。
 
 从 1.3.x 升级时，先启动 Obscura，再在插件设置中填写 CDP 地址。旧配置中的空地址会暂停扫码和写入，待同步 IP 会保留。配置完成后使用 /wecomipguard 重试。
 
@@ -62,7 +67,7 @@
     restart: unless-stopped
 ```
 
-若使用独立网络的 Obscura 服务，请填写 MoviePilot 容器可访问的 WebSocket 地址。官方镜像默认监听所有接口，需为两个服务设置相同的 `OBSCURA_CDP_TOKEN` 环境变量。插件会自动在连接时使用该变量。建议服务端和客户端使用相同端口，本地测试将 9222 改映射到 19384 时收到 HTTP 403。
+官方镜像监听所有接口时需在 Obscura 服务端启用令牌认证。建议服务端和客户端使用相同端口，本地测试将 9222 改映射到 19384 时收到 HTTP 403。
 
 [Obscura 官方连接文档](https://github.com/h4ckf0r0day/obscura/blob/main/docs/Use-with-Playwright.md)
 

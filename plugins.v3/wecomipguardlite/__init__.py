@@ -43,7 +43,7 @@ class WeComIPGuardLite(_PluginBase):
         "支持 IPv4 严格校验、CookieCloud、扫码登录、手机验证码、Cookie 保活与待同步自动补写。"
     )
     plugin_icon = "https://raw.githubusercontent.com/alvin-7/MoviePilot-WeComIPGuard/main/icons/wecomipguard.png"
-    plugin_version = "1.4.0"
+    plugin_version = "1.4.1"
     plugin_author = "workroom2008"
     author_url = "https://github.com/workroom2008"
     plugin_config_prefix = "wecomipguardlite_"
@@ -90,6 +90,7 @@ class WeComIPGuardLite(_PluginBase):
         self._http_timeout = 15
         self._browser_timeout = 180
         self._obscura_url = ""
+        self._obscura_token = ""
         self._feishu_source = ""
 
         # ---- 运行时状态（不持久化）----
@@ -199,6 +200,7 @@ class WeComIPGuardLite(_PluginBase):
         self._http_timeout = 15
         self._browser_timeout = 180
         self._obscura_url = ""
+        self._obscura_token = ""
         self._feishu_source = ""
         self._cookie_valid = False
         self._pending_sync = False
@@ -235,6 +237,7 @@ class WeComIPGuardLite(_PluginBase):
         self._http_timeout = self._as_int(config.get("http_timeout"), 15)
         self._feishu_source = (config.get("feishu_source") or "").strip()
         self._obscura_url = (config.get("obscura_url") or "").strip()
+        self._obscura_token = (config.get("obscura_token") or "").strip()
         self._browser_timeout = self._as_int(config.get("browser_timeout"), 180)
         self._cookie_valid = bool(config.get("cookie_valid", False))
         self._pending_sync = bool(config.get("pending_sync", False))
@@ -722,7 +725,8 @@ class WeComIPGuardLite(_PluginBase):
         from playwright.sync_api import sync_playwright
 
         playwright = stack.enter_context(sync_playwright())
-        token = os.environ.get("OBSCURA_CDP_TOKEN", "").strip()
+        # 仅在连接时回退到环境变量，避免将宿主密钥写入插件配置。
+        token = self._obscura_token or os.environ.get("OBSCURA_CDP_TOKEN", "").strip()
         headers = {"Authorization": f"Bearer {token}"} if token else None
         try:
             # Playwright 的 CDP 客户端入口名为 chromium，此处只连接外部服务。
@@ -1145,6 +1149,7 @@ class WeComIPGuardLite(_PluginBase):
                 "http_timeout": self._http_timeout,
                 "feishu_source": self._feishu_source,
                 "obscura_url": self._obscura_url,
+                "obscura_token": self._obscura_token,
                 "browser_timeout": self._browser_timeout,
                 "cookie_valid": self._cookie_valid,
                 "pending_sync": self._pending_sync,
@@ -1599,6 +1604,11 @@ class WeComIPGuardLite(_PluginBase):
                                                     self._text_col("http_timeout", "HTTP 超时（秒）", "15", 4),
                                                     self._text_col("browser_timeout", "浏览器超时（秒）", "180", 4),
                                                     self._text_col("obscura_url", "Obscura CDP 地址（扫码和写入必填）", "ws://127.0.0.1:9222", 12),
+                                                    self._text_col(
+                                                        "obscura_token", "Obscura Token（可选）",
+                                                        "仅填令牌值，免认证时留空", 12,
+                                                        type="password", autocomplete="new-password",
+                                                    ),
                                                 ],
                                             },
                                         ],
@@ -1743,6 +1753,7 @@ class WeComIPGuardLite(_PluginBase):
             "http_timeout": 15,
             "feishu_source": "",
             "obscura_url": "",
+            "obscura_token": "",
             "browser_timeout": 180,
         }
 
@@ -1788,7 +1799,7 @@ class WeComIPGuardLite(_PluginBase):
         }
 
     @staticmethod
-    def _text_col(model: str, label: str, placeholder: str, md: int) -> dict:
+    def _text_col(model: str, label: str, placeholder: str, md: int, **props) -> dict:
         return {
             "component": "VCol",
             "props": {"cols": 12, "md": md},
@@ -1799,6 +1810,7 @@ class WeComIPGuardLite(_PluginBase):
                         "model": model,
                         "label": label,
                         "placeholder": placeholder,
+                        **props,
                         "variant": "outlined",
                         "density": "comfortable",
                     },
