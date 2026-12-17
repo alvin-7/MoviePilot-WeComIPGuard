@@ -43,9 +43,9 @@
 - `https://v4.ipip.net`
 - `https://ipinfo.io/ip`
 
-## 在 MoviePilot V3 加载本地修订版 1.4.3
+## 在 MoviePilot V3 加载本地修订版 1.4.4
 
-解压至 MoviePilot 容器可读的独立目录，例如 /config/local-wecom。确认该目录直接包含 package.v3.json 和 plugins.v3。将这个路径追加到 PLUGIN_LOCAL_REPO_PATHS，多个路径以英文逗号分隔。重新加载配置后，从本地仓库选择企业微信可信IP助手 Lite，确认版本为 1.4.3 再启用。回退时可重新选择官方仓库的 1.3.0。
+解压至 MoviePilot 容器可读的独立目录，例如 /config/local-wecom。确认该目录直接包含 package.v3.json 和 plugins.v3。将这个路径追加到 PLUGIN_LOCAL_REPO_PATHS，多个路径以英文逗号分隔。重新加载配置后，从本地仓库选择企业微信可信IP助手 Lite，确认版本为 1.4.4 再启用。回退时可重新选择官方仓库的 1.3.0。
 
 开启发送通知，在已启用机器人交互的飞书渠道私聊发送 /wecomipguard 查看结果。登录过期后发送 /wecomlogin，扫码消息定向私发给发起人。填写飞书渠道名后，定时失效提醒走该渠道，扫码由用户发起。未填写时定时提醒仍使用企微。发生写入错误会保留待同步状态，同一 IP 自动重试间隔为 30 分钟，手动命令可立即重试。
 

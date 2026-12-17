@@ -293,3 +293,55 @@ def test_cleanup_failure_is_not_reported_as_success(guard):
     result = response.data.model_dump()
     assert not result['success'] and '释放' in result['message']
     browser.close.assert_called_once()
+
+
+def test_login_detects_already_rendered_app_without_navigation_event(guard):
+    page = MagicMock()
+    page.url = guard._urls[0]
+    page.locator.return_value.first.is_visible.return_value = True
+    assert guard._wait_for_login(page)
+    page.wait_for_timeout.assert_not_called()
+
+
+def test_login_waits_for_app_after_document_switch(guard):
+    page = MagicMock()
+    page.url = guard._urls[0]
+    page.locator.return_value.first.is_visible.side_effect = [
+        RuntimeError('Object belongs to a different execution context'), False, True,
+    ]
+    assert guard._wait_for_login(page)
+    assert page.wait_for_timeout.call_count == 2
+
+
+def test_login_redirect_to_login_page_does_not_succeed(guard, monkeypatch):
+    page = MagicMock()
+    page.url = 'https://work.weixin.qq.com/wework_admin/loginpage_wx'
+    page.locator.return_value.first.is_visible.return_value = False
+    times = iter([0, 1, 121])
+    monkeypatch.setattr('time.monotonic', lambda: next(times, 121))
+    assert not guard._wait_for_login(page)
+
+
+def test_obscura_error_is_summarized_without_page_content(guard):
+    guard._wait_for_login = lambda page: False
+    guard._save_qr_image = MagicMock()
+    page = guard.connector.return_value.new_context.return_value.new_page.return_value
+    page.url = 'https://example.invalid/'
+    page.frame_locator.return_value.locator.return_value.get_attribute.return_value = '/test.png'
+    def report_error(event, handler):
+        if event == 'pageerror':
+            handler(Exception('Blocked cross-origin Window access PRIVATE'))
+
+    page.on.side_effect = report_error
+    guard.login()
+    reason = guard.post_message.call_args.kwargs['text']
+    assert '跨域窗口' in reason and 'PRIVATE' not in reason
+    assert not guard._cookie_valid
+
+
+def test_login_lands_on_dashboard_then_opens_configured_app_once(guard):
+    page = MagicMock()
+    page.url = 'https://work.weixin.qq.com/wework_admin/frame#/index'
+    page.locator.return_value.first.is_visible.side_effect = [False, False, True]
+    assert guard._wait_for_login(page)
+    page.goto.assert_called_once_with(guard._urls[0], wait_until='domcontentloaded', timeout=15000)

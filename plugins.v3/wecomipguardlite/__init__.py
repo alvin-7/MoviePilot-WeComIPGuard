@@ -19,7 +19,7 @@ from threading import Lock
 import ipaddress
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import pytz
 import requests
@@ -54,7 +54,7 @@ class WeComIPGuardLite(_PluginBase):
         "支持 IPv4 严格校验、CookieCloud、扫码登录、手机验证码、Cookie 保活与待同步自动补写。"
     )
     plugin_icon = "https://raw.githubusercontent.com/alvin-7/MoviePilot-WeComIPGuard/main/icons/wecomipguard.png"
-    plugin_version = "1.4.3"
+    plugin_version = "1.4.4"
     plugin_author = "workroom2008"
     author_url = "https://github.com/workroom2008"
     plugin_config_prefix = "wecomipguardlite_"
@@ -810,6 +810,18 @@ class WeComIPGuardLite(_PluginBase):
             try:
                 context = self._browser_context(stack)
                 page = context.new_page()
+                page_errors = set()
+
+                def record_error(error):
+                    # 仅保留异常类别，避免把登录地址和页面内容写入日志。
+                    message = str(error)
+                    if "Blocked cross-origin Window access" in message:
+                        page_errors.add("跨域窗口访问受限")
+                    elif "Cannot read properties of undefined (reading 'set')" in message:
+                        page_errors.add("页面脚本属性异常")
+
+                page.on("pageerror", record_error)
+                page.on("console", lambda msg: record_error(msg.text) if msg.type == "error" else None)
                 page.goto(self._urls[0], wait_until="domcontentloaded", timeout=60000)
 
                 frame = page.frame_locator('iframe[src*="login_qrcode"]')
@@ -830,7 +842,11 @@ class WeComIPGuardLite(_PluginBase):
                 self._save_qr_image(absolute)
 
                 if not self._wait_for_login(page):
-                    self.login_fail()
+                    reason = "未确认进入企微管理后台，请检查手机端是否已确认登录。"
+                    if page_errors:
+                        reason = "企微页面出现异常（" + "、".join(sorted(page_errors)) + "），未确认登录成功。"
+                    logger.warning(reason)
+                    self.login_fail(reason)
                     return
 
                 self._capture_cookies(context)
@@ -881,24 +897,25 @@ class WeComIPGuardLite(_PluginBase):
 
         二维码登录后可能进入手机验证码流程，此时通过 MP 应用回复 #123456 继续。
         """
-        navigated = {"done": False}
-
-        def on_navigate(frame):
-            if frame == page.main_frame and "work.weixin.qq.com" in frame.url:
-                navigated["done"] = True
-
-        page.on("framenavigated", on_navigate)
-
-        waited = 0
-        while not navigated["done"]:
+        # 通知和保存图片期间可能已经完成跳转。首次立即检查，之后由浏览器事件循环驱动。
+        deadline = time.monotonic() + 120
+        opened_app = False
+        while time.monotonic() < deadline:
+            current = urlsplit(page.url)
+            if current.scheme == "https" and current.hostname == "work.weixin.qq.com":
+                if "mobile_confirm" in current.path or "mobile_confirm" in current.fragment:
+                    break
+                if self._admin_ready(page):
+                    return True
+                # 扫码后可能先到管理首页。在主框架内只需打开配置过的应用一次。
+                if (not opened_app and current.path.rstrip("/") == "/wework_admin/frame"
+                        and current.fragment != urlsplit(self._urls[0]).fragment):
+                    opened_app = True
+                    page.goto(self._urls[0], wait_until="domcontentloaded", timeout=15000)
             page.wait_for_timeout(1000)
-            waited += 1
-            if waited > 120:
-                logger.error("等待扫码超时")
-                return False
-
-        if "mobile_confirm" not in page.url:
-            return True
+        else:
+            logger.error("等待扫码超时，未检测到企微管理后台")
+            return False
 
         self._code = 0
         self._waiting_code = True
@@ -931,7 +948,29 @@ class WeComIPGuardLite(_PluginBase):
             waited += 3
             if waited > 180:
                 return False
-        return True
+        # 验证后打开目标应用，避免把重定向回登录页当成成功。
+        self._waiting_code = False
+        page.goto(self._urls[0], wait_until="domcontentloaded", timeout=15000)
+        for _ in range(20):
+            if self._admin_ready(page):
+                return True
+            page.wait_for_timeout(1000)
+        return False
+
+    @staticmethod
+    def _admin_ready(page) -> bool:
+        current = urlsplit(page.url)
+        if current.scheme != "https" or current.hostname != "work.weixin.qq.com":
+            return False
+        if not current.path.startswith("/wework_admin/"):
+            return False
+        try:
+            return page.locator("div.app_card_operate.js_show_ipConfig_dialog").first.is_visible()
+        except Exception as err:
+            # 页面切换时旧执行上下文可能已失效，下一轮从新文档重新定位。
+            if any(marker in str(err) for marker in ("Execution context was destroyed", "different execution context")):
+                return False
+            raise
 
     def create_login_job(self, route=None) -> bool:
         if not self._scheduler or not self._urls or self._login_route:
