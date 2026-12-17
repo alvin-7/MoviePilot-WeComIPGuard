@@ -247,7 +247,12 @@ def test_detail_button_checks_saved_connection_only(guard):
     page = context.new_page.return_value
     page.evaluate.return_value = 'complete'
     page.is_closed.return_value = True
-    assert route['endpoint']()['data']['success']
+    response = route['endpoint']()
+    assert isinstance(response, route['response_model'])
+    payload = response.model_dump(mode='json')
+    assert set(payload) == {'success', 'message', 'data'}
+    assert payload['success'] is True and isinstance(payload['message'], str)
+    assert payload['data']['success'] is True
     assert '连接成功' in str(guard.get_page())
     page.goto.assert_not_called()
     context.add_cookies.assert_not_called()
@@ -261,15 +266,17 @@ def test_detail_button_checks_saved_connection_only(guard):
 
 def test_connection_test_handles_missing_address_and_busy_plugin(guard):
     with guard._work_lock:
-        assert not guard.api_test_obscura()['data']['success']
+        assert not guard.api_test_obscura().data.success
     guard._obscura_url = ''
-    assert not guard.api_test_obscura()['data']['success']
+    assert not guard.api_test_obscura().data.success
     guard.connector.assert_not_called()
 
 
 def test_connection_test_redacts_rejections(guard):
     guard.connector.side_effect = RuntimeError('403 Forbidden secret-test-value')
-    result = guard.api_test_obscura()['data']
+    response = guard.api_test_obscura()
+    assert response.success is True
+    result = response.data.model_dump()
     assert not result['success'] and '403' in result['message']
     assert 'secret-test-value' not in str(guard.get_page())
     guard._reset_config()
@@ -281,6 +288,8 @@ def test_cleanup_failure_is_not_reported_as_success(guard):
     context = browser.new_context.return_value
     context.new_page.return_value.evaluate.return_value = 'complete'
     context.close.side_effect = RuntimeError('cleanup failed')
-    result = guard.api_test_obscura()['data']
+    response = guard.api_test_obscura()
+    assert response.success is True
+    result = response.data.model_dump()
     assert not result['success'] and '释放' in result['message']
     browser.close.assert_called_once()

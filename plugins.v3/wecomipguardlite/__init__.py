@@ -26,12 +26,23 @@ import requests
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
+from pydantic import BaseModel
+
+from app import schemas
 from app.sdk.events import eventmanager, Event
 from app.schemas.types import EventType, NotificationChannel, MessageType
 from app.sdk.logging import logger
 from app.sdk.plugin import _PluginBase
 from app.sdk.config import settings
 from app.adapters.external.cookiecloud import CookieCloudHelper
+
+
+class ObscuraTestResult(BaseModel):
+    """连接测试结果，供详情页在按钮请求完成后刷新。"""
+
+    success: bool
+    message: str
+    time: str
 
 
 class WeComIPGuardLite(_PluginBase):
@@ -43,7 +54,7 @@ class WeComIPGuardLite(_PluginBase):
         "支持 IPv4 严格校验、CookieCloud、扫码登录、手机验证码、Cookie 保活与待同步自动补写。"
     )
     plugin_icon = "https://raw.githubusercontent.com/alvin-7/MoviePilot-WeComIPGuard/main/icons/wecomipguard.png"
-    plugin_version = "1.4.2"
+    plugin_version = "1.4.3"
     plugin_author = "workroom2008"
     author_url = "https://github.com/workroom2008"
     plugin_config_prefix = "wecomipguardlite_"
@@ -1102,6 +1113,7 @@ class WeComIPGuardLite(_PluginBase):
             {
                 "path": "/test-obscura",
                 "endpoint": self.api_test_obscura,
+                "response_model": schemas.Response[ObscuraTestResult],
                 "methods": ["POST"],
                 "auth": "bear",
                 "summary": "测试 Obscura 连接",
@@ -1135,7 +1147,7 @@ class WeComIPGuardLite(_PluginBase):
             },
         }
 
-    def api_test_obscura(self) -> dict:
+    def api_test_obscura(self) -> schemas.Response[ObscuraTestResult]:
         """详情页在请求完成后重新加载，测试结果仅保存在当前实例。"""
         acquired = self._work_lock.acquire(blocking=False)
         try:
@@ -1145,9 +1157,10 @@ class WeComIPGuardLite(_PluginBase):
                 success, message = False, self._need_obscura
             else:
                 success, message = self._run_browser_op(self._test_obscura) or (False, "连接测试超时，请稍后重试")
-            result = {"success": success, "message": message, "time": self._now()}
+            result = ObscuraTestResult(success=success, message=message, time=self._now())
             self._obscura_test_result = result
-            return {"code": 0, "data": result}
+            # PageRender 仅在请求成功时刷新详情页，实际连接结果由 data.success 表示。
+            return schemas.Response[ObscuraTestResult](success=True, message="", data=result)
         finally:
             if acquired:
                 self._work_lock.release()
@@ -1438,10 +1451,10 @@ class WeComIPGuardLite(_PluginBase):
             blocks.append({
                 "component": "VAlert",
                 "props": {
-                    "type": "success" if result["success"] else "warning",
+                    "type": "success" if result.success else "warning",
                     "variant": "tonal", "density": "compact", "class": "mt-2",
                 },
-                "text": f"{result['time']} · {result['message']}",
+                "text": f"{result.time} · {result.message}",
             })
 
         # ---- 异常提示（仅异常时出现）----
